@@ -1,4 +1,10 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useEffectEvent,
+  useRef,
+  useState,
+} from "react";
 
 import type { LayoutPoint } from "./knowledgeGraphLayout";
 import {
@@ -46,8 +52,7 @@ export function useAnimatedLayout(
       ? { positions: new Map(), appear: new Map() }
       : { positions: target, appear: new Map() },
   );
-  const originRef = useRef(origin);
-  originRef.current = origin;
+  const readOrigin = useEffectEvent(() => origin);
 
   useEffect(() => {
     if (!canAnimate() || target.size === 0) {
@@ -65,7 +70,7 @@ export function useAnimatedLayout(
       if (previous) {
         starts.set(id, previous);
       } else {
-        starts.set(id, first ? originRef.current : point);
+        starts.set(id, first ? readOrigin() : point);
         fresh.push(id);
       }
     }

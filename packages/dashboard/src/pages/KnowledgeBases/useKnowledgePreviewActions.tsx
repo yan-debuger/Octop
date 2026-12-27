@@ -1,5 +1,12 @@
 import { useCallback, useEffect } from "react";
-import { Dropdown, Tooltip, cn, type MenuProps } from "@octop/ui";
+import {
+  Dropdown,
+  Tooltip,
+  cn,
+  type MenuProps,
+  message,
+  Modal,
+} from "@octop/ui";
 import {
   Download,
   Eye,
@@ -60,8 +67,6 @@ export function useKnowledgePreviewActions(
     handleBaseForbidden,
     loadDetail,
     loading,
-    message,
-    modal,
     openDocumentPreview,
     openMoveEntry,
     openRenameFile,
@@ -216,7 +221,6 @@ export function useKnowledgePreviewActions(
     detailLoading,
     documents,
     handleBaseForbidden,
-    message,
     searchParams,
     selected?.id,
     setSearchParams,
@@ -329,7 +333,7 @@ export function useKnowledgePreviewActions(
     }
     if (!canWriteSelected) return sourceItems;
     const confirmDelete = () => {
-      modal.confirm({
+      Modal.confirm({
         title: document.is_dir
           ? t("knowledgeBases.deleteFolderConfirm")
           : t("knowledgeBases.deleteDocumentConfirm"),
@@ -360,7 +364,7 @@ export function useKnowledgePreviewActions(
         label: t("knowledgeBases.rebuildDocument"),
         onClick: ({ domEvent }) => {
           domEvent.stopPropagation();
-          modal.confirm({
+          Modal.confirm({
             title: t("knowledgeBases.rebuildDocumentConfirm"),
             okText: t("common.confirm"),
             cancelText: t("common.cancel"),

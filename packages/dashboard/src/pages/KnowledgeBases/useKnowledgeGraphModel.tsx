@@ -10,7 +10,7 @@ import {
   type ReactElement,
   type ReactNode,
 } from "react";
-import { App, Popconfirm } from "@octop/ui";
+import { Popconfirm, message } from "@octop/ui";
 import { useTranslation } from "react-i18next";
 import {
   knowledgeBasesApi,
@@ -97,7 +97,6 @@ export function useKnowledgeGraphModel({
   actionsHost = null,
 }: Props) {
   const { t } = useTranslation();
-  const { message } = App.useApp();
   const [graph, setGraph] = useState<KnowledgeGraph | null>(null);
   const [loading, setLoading] = useState(false);
   const [building, setBuilding] = useState(false);
@@ -134,7 +133,7 @@ export function useKnowledgeGraphModel({
         if (!quiet && seq === requestSeq.current) setLoading(false);
       }
     },
-    [kbId, message, search, t],
+    [kbId, search, t],
   );
 
   useEffect(() => {
@@ -194,7 +193,7 @@ export function useKnowledgeGraphModel({
     return () => {
       cancelled = true;
     };
-  }, [open, kbId, selectedId, message, t]);
+  }, [open, kbId, selectedId, t]);
 
   const nodes = useMemo(() => graph?.nodes ?? [], [graph]);
   const edges = useMemo(() => graph?.edges ?? [], [graph]);
@@ -398,7 +397,6 @@ export function useKnowledgeGraphModel({
     embedded,
     actionsHost,
     t,
-    message,
     graph,
     setGraph,
     loading,

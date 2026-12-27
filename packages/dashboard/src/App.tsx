@@ -12,6 +12,8 @@ import {
   useDesktopChrome,
 } from "./hooks/useDesktopChrome";
 import { useNativeWindowChrome } from "./hooks/useNativeWindowChrome";
+import { QueryClientProvider } from "@tanstack/react-query";
+import { queryClient } from "./query/queryClient";
 import { BrowserRouter, Routes, Route, useLocation } from "react-router-dom";
 import { routerBasename } from "./utils/publicUrl";
 import { useTranslation } from "react-i18next";
@@ -103,13 +105,15 @@ function App() {
     // `useTransitions` off: with router transitions on, React keeps the old
     // page mounted while a lazy route chunk downloads and never renders the
     // Suspense fallback, so a nav click looks like it did nothing.
-    <BrowserRouter basename={routerBasename()} useTransitions={false}>
-      <GlobalErrorBoundary>
-        <ThemeProvider>
-          <ThemedApp />
-        </ThemeProvider>
-      </GlobalErrorBoundary>
-    </BrowserRouter>
+    <QueryClientProvider client={queryClient}>
+      <BrowserRouter basename={routerBasename()} useTransitions={false}>
+        <GlobalErrorBoundary>
+          <ThemeProvider>
+            <ThemedApp />
+          </ThemeProvider>
+        </GlobalErrorBoundary>
+      </BrowserRouter>
+    </QueryClientProvider>
   );
 }
 

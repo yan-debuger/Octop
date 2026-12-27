@@ -1,10 +1,11 @@
 import {
   useEffect,
+  useEffectEvent,
+  useLayoutEffect,
   useRef,
   useCallback,
   useMemo,
   useState,
-  useLayoutEffect,
 } from "react";
 import { useTranslation } from "react-i18next";
 import {
@@ -13,6 +14,7 @@ import {
   Conversation,
   ConversationContent,
   Loader,
+  useCommittedRef,
 } from "@octop/ui";
 import ScrollToBottomButton from "./ScrollToBottomButton";
 import GeneratingIndicator from "./GeneratingIndicator";
@@ -49,6 +51,19 @@ import {
 } from "./messageListRender";
 
 export default function MessageList(props: MessageListProps) {
+  const stableSessionKey = props.sessionKey || "__default__";
+  return (
+    <MessageListInner
+      key={stableSessionKey}
+      {...props}
+      stableSessionKey={stableSessionKey}
+    />
+  );
+}
+
+function MessageListInner(
+  props: MessageListProps & { stableSessionKey: string },
+) {
   const {
     messages,
     agentId,
@@ -62,7 +77,7 @@ export default function MessageList(props: MessageListProps) {
     isStreaming,
     liveSpeakers = [],
     thinkingStartedAt = null,
-    sessionKey,
+    stableSessionKey,
     onRegenerate,
     onDisableStreamUsage,
     onEditUserMessage,
@@ -93,10 +108,16 @@ export default function MessageList(props: MessageListProps) {
   const scrollerRef = useRef<HTMLElement | null>(null);
   const endRef = useRef<HTMLDivElement | null>(null);
   const bubbleRefsMap = useRef<Map<string, HTMLDivElement>>(new Map());
-  const prevInitialLoadingRef = useRef(false);
+  const prevInitialLoadingRef = useRef(Boolean(loading));
   const scrollHeightBeforePrependRef = useRef<number | null>(null);
   const loadMoreRequestedRef = useRef(false);
-  const canLoadOlderRef = useRef(false);
+  const canLoadOlderRef = useRef(
+    nextCanLoadOlder({
+      kind: "session-reset",
+      loading: !!loading,
+      messageCount: messages.length,
+    }),
+  );
   /** Virtuoso reports at-top separately — scrollTop is not near 0 with firstItemIndex. */
   const atTopRef = useRef(false);
   const lastSmoothScrolledUserIdRef = useRef<string | null>(null);
@@ -111,8 +132,6 @@ export default function MessageList(props: MessageListProps) {
     () => groupConsecutiveAssistantMessages(messages, agentId ?? undefined),
     [messages, agentId],
   );
-  const messageGroupsRef = useRef(messageGroups);
-  messageGroupsRef.current = messageGroups;
 
   const useVirtual =
     useVirtualLocked || messageGroups.length >= VIRTUALIZE_THRESHOLD;
@@ -178,47 +197,25 @@ export default function MessageList(props: MessageListProps) {
     ],
   );
 
-  const stableSessionKey = sessionKey || "__default__";
-
-  // Keep this callback identity stable. An inline parent `onLoadMoreHistory`
-  // (or flag churn) used to recreate it every render → useAutoScroll re-bound
-  // scroll listeners and Virtuoso Header/Footer remounted, which broke the
-  // "scroll up → load earlier" gesture in practice.
-  const loadOlderGateRef = useRef({
-    historyHasMore,
-    historyLoadingMore,
-    loading,
-    onLoadMoreHistory,
-    useVirtual,
-  });
-  loadOlderGateRef.current = {
-    historyHasMore,
-    historyLoadingMore,
-    loading,
-    onLoadMoreHistory,
-    useVirtual,
-  };
-
   const requestOlderMessages = useCallback(() => {
-    const g = loadOlderGateRef.current;
     if (
       !canLoadOlderRef.current ||
-      !g.historyHasMore ||
-      g.historyLoadingMore ||
-      g.loading ||
-      !g.onLoadMoreHistory ||
+      !historyHasMore ||
+      historyLoadingMore ||
+      loading ||
+      !onLoadMoreHistory ||
       loadMoreRequestedRef.current
     ) {
       return;
     }
-    const scroller = g.useVirtual ? scrollerRef.current : containerRef.current;
+    const scroller = useVirtual ? scrollerRef.current : containerRef.current;
     if (scroller instanceof HTMLElement) {
       scrollHeightBeforePrependRef.current = scroller.scrollHeight;
     }
-    const anchorGroup = messageGroupsRef.current[0];
+    const anchorGroup = messageGroups[0];
     prependAnchorIdRef.current = anchorGroup?.messages[0]?.id ?? null;
     loadMoreRequestedRef.current = true;
-    void Promise.resolve(g.onLoadMoreHistory()).then(
+    void Promise.resolve(onLoadMoreHistory()).then(
       (started) => {
         // Early-return in loadMoreHistory leaves historyLoadingMore false, so the
         // effect below never clears this latch — release it explicitly.
@@ -234,63 +231,54 @@ export default function MessageList(props: MessageListProps) {
         prependAnchorIdRef.current = null;
       },
     );
-  }, []);
+  }, [
+    historyHasMore,
+    historyLoadingMore,
+    loading,
+    messageGroups,
+    onLoadMoreHistory,
+    useVirtual,
+  ]);
 
-  // Keep the refresh trigger's identity stable so the scroll-listener effect
-  // in useAutoScroll never re-mounts (which would reset its overscroll guard
-  // and fire the refresh twice). Latest values are read from a ref.
-  const refreshStateRef = useRef({
-    historyRefreshing,
-    loading,
-    isStreaming,
-    liveSpeakerCount: liveSpeakers.length,
-    onRefreshHistory,
-    hasMessages: messages.length > 0,
-    sessionKey: stableSessionKey,
-  });
-  refreshStateRef.current = {
-    historyRefreshing,
-    loading,
-    isStreaming,
-    liveSpeakerCount: liveSpeakers.length,
-    onRefreshHistory,
-    hasMessages: messages.length > 0,
-    sessionKey: stableSessionKey,
-  };
   const refreshCooldownRef = useRef(0);
 
   const requestRefreshMessages = useCallback(() => {
-    const s = refreshStateRef.current;
     const now = Date.now();
-    const snap = chatStore.getSnapshot(s.sessionKey);
+    const snap = chatStore.getSnapshot(stableSessionKey);
     if (
-      s.historyRefreshing ||
-      s.loading ||
+      historyRefreshing ||
+      loading ||
       shouldBlockHistoryRefresh({
-        isStreaming: Boolean(snap.isStreaming || s.isStreaming),
-        hasLiveSocket: chatStore.hasLiveSocket(s.sessionKey),
+        isStreaming: Boolean(snap.isStreaming || isStreaming),
+        hasLiveSocket: chatStore.hasLiveSocket(stableSessionKey),
         liveSpeakerCount: Math.max(
           snap.liveSpeakers.length,
-          s.liveSpeakerCount,
+          liveSpeakers.length,
         ),
         hasStreamingMessage: snap.messages.some(
           (message) => message.status === "streaming",
         ),
       }) ||
-      !s.onRefreshHistory ||
-      !s.hasMessages ||
+      !onRefreshHistory ||
+      messages.length === 0 ||
       now - refreshCooldownRef.current < 3000
     ) {
       return;
     }
     refreshCooldownRef.current = now;
-    s.onRefreshHistory();
-  }, []);
+    onRefreshHistory();
+  }, [
+    historyRefreshing,
+    isStreaming,
+    liveSpeakers.length,
+    loading,
+    messages.length,
+    onRefreshHistory,
+    stableSessionKey,
+  ]);
 
-  const virtualItemCountRef = useRef(messageGroups.length);
-  virtualItemCountRef.current = messageGroups.length;
-  const firstItemIndexRef = useRef(firstItemIndex);
-  firstItemIndexRef.current = firstItemIndex;
+  const virtualItemCountRef = useCommittedRef(messageGroups.length);
+  const firstItemIndexRef = useCommittedRef(firstItemIndex);
 
   const virtualScrollConfig = useMemo(
     () =>
@@ -302,7 +290,7 @@ export default function MessageList(props: MessageListProps) {
             firstItemIndexRef,
           }
         : null,
-    [useVirtual],
+    [firstItemIndexRef, useVirtual, virtualItemCountRef],
   );
 
   // Fingerprint the in-progress assistant turn (not only the last message).
@@ -338,7 +326,7 @@ export default function MessageList(props: MessageListProps) {
     // this so scrollTop near 0 still counts.
     ...(useVirtual ? { isAtTop: () => atTopRef.current } : {}),
     onOverscrollBottom: requestRefreshMessages,
-    deps: [scrollFollowToken],
+    followSignal: scrollFollowToken,
     skipNextDepsScrollRef,
   });
 
@@ -472,30 +460,16 @@ export default function MessageList(props: MessageListProps) {
     [],
   );
 
-  // Keep scrollToBottom identity out of session-reset deps: virtual itemCount
-  // changes every message and would re-disarm canLoadOlder permanently.
-  const scrollToBottomRef = useRef(scrollToBottom);
-  scrollToBottomRef.current = scrollToBottom;
+  const scrollToBottomNow = useEffectEvent((instant?: boolean) => {
+    scrollToBottom(instant);
+  });
 
   useEffect(() => {
-    setUseVirtualLocked(false);
-    loadMoreRequestedRef.current = false;
-    canLoadOlderRef.current = nextCanLoadOlder({
-      kind: "session-reset",
-      loading: !!loading,
-      messageCount: messages.length,
-    });
-    atTopRef.current = false;
-    lastSmoothScrolledUserIdRef.current = null;
-    scrollHeightBeforePrependRef.current = null;
-    prependAnchorIdRef.current = null;
-    setFirstItemIndex(VIRTUOSO_START_INDEX);
-    scrollToBottomRef.current(true);
-    // Intentionally only sessionKey — see scrollToBottomRef above.
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- session switch only
-  }, [stableSessionKey]);
+    // MessageListInner is keyed by stableSessionKey; pin to bottom on mount.
+    scrollToBottomNow(true);
+  }, []);
 
-  // Re-arm after session reset (must run after the effect above).
+  // Arm load-older once history finishes loading.
   useEffect(() => {
     if (
       nextCanLoadOlder({
@@ -506,7 +480,7 @@ export default function MessageList(props: MessageListProps) {
     ) {
       canLoadOlderRef.current = true;
     }
-  }, [loading, messages.length, stableSessionKey]);
+  }, [loading, messages.length]);
 
   // When the list does not overflow, scroll-to-top never fires — keep loading
   // older pages until content can scroll or the server says there is no more.
@@ -544,23 +518,20 @@ export default function MessageList(props: MessageListProps) {
   }, [messageGroups.length]);
 
   useLayoutEffect(() => {
+    const wasLoading = prevInitialLoadingRef.current;
+    prevInitialLoadingRef.current = !!loading;
     // First paint after history arrives: pin before the browser paints the
     // top-of-thread frame (avoids a visible top→bottom jump on refresh).
     if (messages.length === 0) return;
-    if (!(prevInitialLoadingRef.current || loading)) return;
+    if (!(wasLoading || loading)) return;
     const scroller = useVirtual ? scrollerRef.current : containerRef.current;
     if (scroller instanceof HTMLElement) {
       armProgrammaticGuard(320);
       scroller.scrollTop = scroller.scrollHeight;
     } else {
-      scrollToBottomRef.current(true);
+      scrollToBottomNow(true);
     }
-    prevInitialLoadingRef.current = !!loading;
   }, [loading, messages.length, useVirtual, armProgrammaticGuard]);
-
-  useEffect(() => {
-    prevInitialLoadingRef.current = !!loading;
-  }, [loading]);
 
   // On send: pin instantly in layout so the new user bubble is visible before
   // paint. A deferred smooth scroll left a frame where the message was below

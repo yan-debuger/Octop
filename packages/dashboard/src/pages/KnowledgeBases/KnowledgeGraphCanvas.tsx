@@ -1,5 +1,6 @@
 import {
   useEffect,
+  useEffectEvent,
   useMemo,
   useRef,
   useState,
@@ -134,8 +135,6 @@ export default function KnowledgeGraphCanvas({
     });
     return merged;
   }, [frame.positions, dragged]);
-  const positionsRef = useRef(positions);
-  positionsRef.current = positions;
 
   const visibleNodes = useMemo(
     () => nodes.filter((node) => !hiddenTypes.has(entityType(node.type))),
@@ -257,9 +256,8 @@ export default function KnowledgeGraphCanvas({
     maxMentions,
   ]);
 
-  useEffect(() => {
-    if (!locate) return;
-    const point = positionsRef.current.get(locate.id);
+  const locateNode = useEffectEvent((id: string) => {
+    const point = positions.get(id);
     if (!point) return;
     animateTo(
       centerOn(
@@ -269,8 +267,10 @@ export default function KnowledgeGraphCanvas({
         height,
       ),
     );
-    // Only a new request moves the camera, not later layout or size changes.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
+  });
+
+  useEffect(() => {
+    if (locate) locateNode(locate.id);
   }, [locate]);
 
   /** Client (screen) coordinates → canvas coordinates of the viewBox. */
@@ -292,8 +292,7 @@ export default function KnowledgeGraphCanvas({
       y: ((clientY - box.top) / box.height) * height,
     };
   };
-  const toCanvasRef = useRef(toCanvas);
-  toCanvasRef.current = toCanvas;
+  const mapClientToCanvas = useEffectEvent(toCanvas);
 
   // React registers wheel listeners as passive, so the page would scroll along
   // with the zoom; a native listener can keep the wheel to the canvas.
@@ -306,7 +305,7 @@ export default function KnowledgeGraphCanvas({
       const speed = event.ctrlKey ? 0.01 : 0.0015;
       const delta = event.deltaMode === 1 ? event.deltaY * 33 : event.deltaY;
       const factor = Math.exp(-delta * speed);
-      const at = toCanvasRef.current(event.clientX, event.clientY);
+      const at = mapClientToCanvas(event.clientX, event.clientY);
       setView((current) => zoomAt(current, factor, at));
     };
     svg.addEventListener("wheel", onWheel, { passive: false });
@@ -362,7 +361,7 @@ export default function KnowledgeGraphCanvas({
       return;
     }
     const id = current.id;
-    const point = id ? positionsRef.current.get(id) : undefined;
+    const point = id ? positions.get(id) : undefined;
     if (!id || !point) return;
     const scale = viewRef.current.scale;
     setDragged((value) =>
