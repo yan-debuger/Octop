@@ -271,7 +271,7 @@ export function useKnowledgeBasesBaseActions(
     privateOnly && base.shared && isKnowledgeOwner(base, user);
 
   const confirmMakePrivate = (base: KnowledgeBase) => {
-    modal.confirm({
+    Modal.confirm({
       title: t("knowledgeBases.makePrivateConfirm", { name: base.name }),
       okText: t("knowledgeBases.makePrivate"),
       cancelText: t("common.cancel"),
