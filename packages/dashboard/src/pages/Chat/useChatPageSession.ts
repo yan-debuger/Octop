@@ -342,6 +342,7 @@ export function useChatPageSession() {
     sharedExpertViewer,
     canTerminal,
     isMobile,
+    isProjectLayout,
     effectiveWorkspaceId,
     queryDockParam,
     messages,
