@@ -1,37 +1,15 @@
-import {
-  useState,
-  useEffect,
-  useRef,
-  useCallback,
-  type ReactNode,
-} from "react";
+import { useState, useEffect, useRef, useCallback } from "react";
 import { useNavigate, useSearchParams } from "react-router-dom";
-import {
-  Button,
-  CardContent,
-  Checkbox,
-  Input,
-  Label,
-  Separator,
-  Spinner,
-  Tray,
-  TrayCard,
-} from "@octop/ui";
+import { CardContent, Input, Tray, TrayCard } from "@octop/ui";
 import { message } from "@/utils/message";
 
-import { Eye, EyeOff, Fingerprint, KeyRound, Lock, User } from "lucide-react";
+import { Eye, EyeOff, Lock, User } from "lucide-react";
 import { useTranslation } from "react-i18next";
-import {
-  clearAuthToken,
-  setAuthToken,
-  setRememberLoginPreference,
-} from "@/api";
+import { setAuthToken } from "@/api";
 import {
   authApi,
-  isMfaChallenge,
   type LdapStatus,
   type MfaChallengeResponse,
-  type MfaMethod,
   type OauthProviderStatus,
 } from "@/api/modules/auth";
 import { apiErrorMessage } from "@/utils/apiError";
@@ -43,7 +21,6 @@ import {
   isSsoPopup,
   isSsoPopupMessage,
   notifySsoOpener,
-  openSsoPopup,
 } from "@/utils/ssoPopup";
 import {
   isConditionalMediationAvailable,
@@ -51,13 +28,8 @@ import {
   isWebAuthnAvailable,
   isWebAuthnIpHost,
   webauthnErrorMessage,
-  webauthnGet,
   webauthnGetConditional,
 } from "@/utils/webauthn";
-import feishuIcon from "@/assets/channels/feishu.svg";
-import dingtalkIcon from "@/assets/channels/dingtalk.svg";
-import wecomIcon from "@/assets/channels/wecom.svg";
-import googleIcon from "@/assets/providers/google.svg";
 import CaptchaField, { type CaptchaFieldHandle } from "./CaptchaField";
 import { LoginMfaStep } from "./LoginMfaStep";
 import ForgotPasswordModal from "./ForgotPasswordModal";
@@ -65,69 +37,22 @@ import { type PublicCaptchaConfig } from "./captchaAdapters";
 import {
   desktopLocalAutoLoginHeld,
   isLocalDesktopUser,
-  releaseDesktopLocalAutoLogin,
   renewDesktopSession,
 } from "@/api/desktopSession";
-import { isDesktopShell } from "@/utils/desktopBridge";
+import { LoginAuthActions, type MfaStepMode } from "./LoginAuthActions";
+import {
+  probeLoginAuthStatus,
+  runLocalDesktopLogin,
+  runMfaCodeVerify,
+  runMfaPasskeyVerify,
+  runPasskeySignIn,
+  runPasswordLogin,
+  startLoginSsoFlow,
+} from "./loginAuthFlows";
 
 // Per page load, not per mount: the point is to stop a renew/refuse cycle from
 // ping-ponging between /login and /chat.
 let desktopAutoLoginTried = false;
-
-type MfaStepMode = "totp" | "recovery" | "passkey";
-
-function spacedTwoHan(label: string): string {
-  // antd inserts a space between a two-character Chinese label.
-  if (/^[\u4e00-\u9fff]{2}$/.test(label)) return `${label[0]} ${label[1]}`;
-  return label;
-}
-
-function providerLabel(
-  provider: OauthProviderStatus,
-  t: (key: string, opts?: Record<string, string>) => string,
-): string {
-  const name = provider.display_name.trim();
-  if (name) return name;
-  return t(`login.providerKind.${provider.kind}`, {
-    defaultValue: provider.kind,
-  });
-}
-
-function providerIcon(provider: OauthProviderStatus): ReactNode {
-  if (provider.kind === "feishu") {
-    return (
-      <img src={feishuIcon} alt="" width={18} height={18} draggable={false} />
-    );
-  }
-  if (provider.kind === "dingtalk") {
-    return (
-      <img src={dingtalkIcon} alt="" width={18} height={18} draggable={false} />
-    );
-  }
-  if (provider.kind === "wecom") {
-    return (
-      <img src={wecomIcon} alt="" width={18} height={18} draggable={false} />
-    );
-  }
-  const name = provider.display_name.trim().toLowerCase();
-  if (
-    provider.kind === "oidc" &&
-    (name === "google" || name.includes("google"))
-  ) {
-    return (
-      <img src={googleIcon} alt="" width={18} height={18} draggable={false} />
-    );
-  }
-  return <KeyRound size={18} />;
-}
-
-function defaultMfaMode(methods: MfaMethod[]): MfaStepMode {
-  // Prefer the factor the user actually enrolled; recovery is a fallback only.
-  if (methods.includes("totp")) return "totp";
-  if (methods.includes("webauthn")) return "passkey";
-  if (methods.includes("recovery")) return "recovery";
-  return "totp";
-}
 
 export default function LoginPage() {
   const { t } = useTranslation();
@@ -209,56 +134,16 @@ export default function LoginPage() {
 
   useEffect(() => {
     let cancelled = false;
-    authApi
-      .getAuthStatus()
-      .then((status) => {
-        if (cancelled) return;
-        if (status.setup_required) {
-          clearAuthToken();
-          navigate("/setup", { replace: true });
-          return;
-        }
-        if (isDesktopShell()) {
-          setShowCreateLocal(true);
-          setLocalAccountExists(status.local_account);
-        }
-        // Only probe OIDC / captcha after setup is done — otherwise lockdown 503s.
-        authApi
-          .getOauthStatus()
-          .then((next) => {
-            if (!cancelled) {
-              setProviders(next.providers.filter((item) => item.enabled));
-            }
-          })
-          .catch(() => {});
-        authApi
-          .getLdapStatus()
-          .then((next) => {
-            if (!cancelled) setLdap(next);
-          })
-          .catch(() => {});
-        authApi
-          .getPasskeyLoginStatus()
-          .then((next) => {
-            if (!cancelled) {
-              setPasswordlessLogin(next.passwordless_login === true);
-            }
-          })
-          .catch(() => {});
-        authApi
-          .getCaptcha()
-          .then((next) => {
-            if (!cancelled) setCaptcha(next);
-          })
-          .catch(() => {
-            if (!cancelled) setCaptcha({ provider: "slider" });
-          });
-      })
-      .catch(() => {
-        // Backend unreachable — let the user attempt login and show a real
-        // error from the request itself; redirecting blindly to /setup
-        // would mask the actual problem.
-      });
+    probeLoginAuthStatus({
+      isCancelled: () => cancelled,
+      navigate,
+      setShowCreateLocal,
+      setLocalAccountExists,
+      setProviders,
+      setLdap,
+      setPasswordlessLogin,
+      setCaptcha,
+    });
     return () => {
       cancelled = true;
     };
@@ -385,156 +270,62 @@ export default function LoginPage() {
     resetCaptcha();
   };
 
-  const onSso = async (kind: string) => {
-    setSsoLoadingKind(kind);
-    setRememberLoginPreference(remember);
-    let popup: Window | null = null;
-    if (kind !== "oidc") {
-      popup = openSsoPopup();
-    }
-    try {
-      const { authorization_url } = await authApi.startOauth(kind, "/chat");
-      if (kind === "oidc") {
-        window.location.href = authorization_url;
-        return;
-      }
-      if (popup && !popup.closed) {
-        popup.location.href = authorization_url;
-        const timer = window.setInterval(() => {
-          if (!popup || popup.closed) {
-            window.clearInterval(timer);
-            setSsoLoadingKind((current) => (current === kind ? null : current));
-          }
-        }, 400);
-      } else {
-        popup?.close();
-        message.error(t("account.ssoPopupBlocked"));
-        setSsoLoadingKind(null);
-      }
-    } catch (err) {
-      popup?.close();
-      message.error(apiErrorMessage(err, t("login.oidcStartFailed"), t));
-      setSsoLoadingKind(null);
-    }
-  };
+  const onSso = (kind: string) =>
+    startLoginSsoFlow({ kind, remember, setSsoLoadingKind, t });
 
-  const handleLocalAccount = async () => {
-    if (!localAccountExists) {
-      navigate("/setup?localAccount=1");
-      return;
-    }
-    setLocalLoading(true);
-    try {
-      releaseDesktopLocalAutoLogin();
-      const issued = await renewDesktopSession();
-      if (!issued?.access_token || !isLocalDesktopUser(issued.access_token)) {
-        message.error(t("login.localSignInFailed"));
-        return;
-      }
-      setAuthToken(issued.access_token, true);
-      navigate("/chat", { replace: true });
-    } finally {
-      setLocalLoading(false);
-    }
-  };
+  const handleLocalAccount = () =>
+    runLocalDesktopLogin({
+      localAccountExists,
+      navigate,
+      setLocalLoading,
+      t,
+    });
 
-  const handleLogin = async () => {
-    if (!username || !password || !captchaReady) return;
-    setLoading(true);
-    try {
-      const token = await captchaRef.current?.getToken();
-      const res = await authApi.login(username, password, token);
-      if (isMfaChallenge(res)) {
-        setMfaChallenge(res);
-        setMfaMode(defaultMfaMode(res.methods));
-        setMfaCode("");
-        setPassword("");
-        return;
-      }
-      await finishLogin(res.access_token, res.user.locale);
-    } catch (err) {
-      message.error(apiErrorMessage(err, t("login.failed"), t));
-      resetCaptcha();
-    } finally {
-      setLoading(false);
-    }
-  };
+  const handleLogin = () =>
+    runPasswordLogin({
+      username,
+      password,
+      captchaReady,
+      getCaptchaToken: () => captchaRef.current?.getToken(),
+      setLoading,
+      setMfaChallenge,
+      setMfaMode,
+      setMfaCode,
+      setPassword,
+      finishLogin,
+      resetCaptcha,
+      t,
+    });
 
-  const handleMfaVerify = async () => {
-    if (!mfaChallenge || !mfaCode.trim()) return;
-    setLoading(true);
-    try {
-      const method: MfaMethod = mfaMode === "recovery" ? "recovery" : "totp";
-      const res = await authApi.mfaVerify({
-        mfa_token: mfaChallenge.mfa_token,
-        method,
-        code: mfaCode.trim(),
-      });
-      await finishLogin(res.access_token, res.user.locale);
-    } catch (err) {
-      message.error(apiErrorMessage(err, t("login.mfaFailed"), t));
-    } finally {
-      setLoading(false);
-    }
-  };
+  const handleMfaVerify = () =>
+    runMfaCodeVerify({
+      mfaChallenge,
+      mfaMode,
+      mfaCode,
+      setLoading,
+      finishLogin,
+      t,
+    });
 
-  const handleMfaPasskey = async () => {
-    if (!mfaChallenge) return;
-    if (!passkeyAvailable) {
-      message.warning(t("login.mfaPasskeyUnavailable"));
-      return;
-    }
-    if (passkeyIpHost) {
-      message.warning(t("apiErrors.WEBAUTHN_INVALID_DOMAIN"));
-      return;
-    }
-    setLoading(true);
-    try {
-      const options = await authApi.mfaPasskeyOptions(mfaChallenge.mfa_token);
-      const credential = await webauthnGet(options);
-      const res = await authApi.mfaVerify({
-        mfa_token: mfaChallenge.mfa_token,
-        method: "webauthn",
-        credential,
-      });
-      await finishLogin(res.access_token, res.user.locale);
-    } catch (err) {
-      message.error(
-        webauthnErrorMessage(err, t) ??
-          apiErrorMessage(err, t("login.mfaFailed"), t),
-      );
-    } finally {
-      setLoading(false);
-    }
-  };
+  const handleMfaPasskey = () =>
+    runMfaPasskeyVerify({
+      mfaChallenge,
+      passkeyAvailable,
+      passkeyIpHost,
+      setLoading,
+      finishLogin,
+      t,
+    });
 
-  const handlePasskeyLogin = async () => {
-    if (!passkeyAvailable) {
-      message.warning(t("login.passkeyHttpsRequired"));
-      return;
-    }
-    if (passkeyIpHost) {
-      message.warning(t("apiErrors.WEBAUTHN_INVALID_DOMAIN"));
-      return;
-    }
-    // Modal ceremony — abort Conditional UI so only one get() runs.
-    conditionalAbortRef.current?.abort();
-    setLoading(true);
-    try {
-      const options = await authApi.passkeyLoginOptions();
-      const credential = await webauthnGet(options);
-      const res = await authApi.passkeyLoginVerify(credential);
-      await finishLogin(res.access_token, res.user.locale);
-    } catch (err) {
-      if (isWebAuthnAbortError(err)) return;
-      message.error(
-        webauthnErrorMessage(err, t) ??
-          apiErrorMessage(err, t("login.passkeyFailed"), t),
-      );
-    } finally {
-      setLoading(false);
-    }
-  };
+  const handlePasskeyLogin = () =>
+    runPasskeySignIn({
+      passkeyAvailable,
+      passkeyIpHost,
+      abortConditional: () => conditionalAbortRef.current?.abort(),
+      setLoading,
+      finishLogin,
+      t,
+    });
 
   if (isSsoPopup() && searchParams.get("oidc_error")) {
     return null;
@@ -639,138 +430,33 @@ export default function LoginPage() {
               onReadyChange={setCaptchaReady}
             />
 
-            <div className="flex w-full items-center justify-between gap-3">
-              <Label
-                htmlFor="login-remember"
-                className="cursor-pointer font-normal text-muted-foreground"
-              >
-                <Checkbox
-                  id="login-remember"
-                  aria-label={t("login.remember")}
-                  checked={remember}
-                  onCheckedChange={(checked) => setRemember(checked)}
-                />
-                <span>{t("login.remember")}</span>
-              </Label>
-              <Button
-                type="button"
-                variant="link"
-                size="sm"
-                data-testid="login-forgot-password-toggle"
-                onClick={() => setShowForgotHelp(true)}
-                className="h-auto shrink-0 p-0 text-xs font-normal text-muted-foreground hover:text-foreground"
-              >
-                {t("login.forgotPassword", "Forgot password?")}
-              </Button>
-            </div>
             <ForgotPasswordModal
               open={showForgotHelp}
               onClose={() => setShowForgotHelp(false)}
             />
 
-            <Button
-              type="button"
-              size="lg"
-              className="h-11 w-full rounded-lg font-medium"
-              onClick={() => void handleLogin()}
-              disabled={loading || !username || !password || !captchaReady}
-            >
-              {loading ? <Spinner className="size-4" /> : null}
-              {spacedTwoHan(t("login.submit"))}
-            </Button>
-
-            {passwordlessLogin ? (
-              passkeyAvailable && !passkeyIpHost ? (
-                conditionalOk ? (
-                  <Button
-                    type="button"
-                    variant="link"
-                    className="h-9 w-full font-medium"
-                    disabled={loading}
-                    onClick={() => void handlePasskeyLogin()}
-                  >
-                    {loading ? (
-                      <Spinner className="size-4" />
-                    ) : (
-                      <Fingerprint className="size-4" />
-                    )}
-                    {t("login.passkeySignIn")}
-                  </Button>
-                ) : (
-                  <Button
-                    type="button"
-                    variant="outline"
-                    size="lg"
-                    className="h-11 w-full rounded-lg font-medium"
-                    disabled={loading}
-                    onClick={() => void handlePasskeyLogin()}
-                  >
-                    {loading ? (
-                      <Spinner className="size-4" />
-                    ) : (
-                      <Fingerprint className="size-4" />
-                    )}
-                    {t("login.passkeySignIn")}
-                  </Button>
-                )
-              ) : (
-                <p className="-mt-2 mb-0 w-full text-center text-xs leading-normal text-muted-foreground">
-                  {passkeyIpHost
-                    ? t("apiErrors.WEBAUTHN_INVALID_DOMAIN")
-                    : t("login.passkeyHttpsRequired")}
-                </p>
-              )
-            ) : null}
-
-            {(showCreateLocal || providers.length > 0) && (
-              <div className="flex w-full items-center gap-3 text-xs text-muted-foreground">
-                <Separator className="flex-1" />
-                <span>{t("login.or")}</span>
-                <Separator className="flex-1" />
-              </div>
-            )}
-
-            {showCreateLocal && (
-              <Button
-                type="button"
-                variant="outline"
-                size="lg"
-                data-testid="login-create-local"
-                className="h-11 w-full rounded-lg font-medium"
-                disabled={localLoading}
-                onClick={() => void handleLocalAccount()}
-              >
-                {localLoading ? <Spinner className="size-4" /> : null}
-                {t(
-                  localAccountExists
-                    ? "login.signInLocalAccount"
-                    : "login.createLocalAccount",
-                )}
-              </Button>
-            )}
-
-            {providers.length > 0 && (
-              <>
-                {providers.map((provider) => (
-                  <Button
-                    key={provider.kind}
-                    type="button"
-                    variant="outline"
-                    size="lg"
-                    className="h-11 w-full rounded-lg font-medium"
-                    disabled={ssoLoadingKind === provider.kind}
-                    onClick={() => void onSso(provider.kind)}
-                  >
-                    {ssoLoadingKind === provider.kind ? (
-                      <Spinner className="size-4" />
-                    ) : (
-                      providerIcon(provider)
-                    )}
-                    {t("login.oidcWith", { name: providerLabel(provider, t) })}
-                  </Button>
-                ))}
-              </>
-            )}
+            <LoginAuthActions
+              remember={remember}
+              setRemember={setRemember}
+              onOpenForgotHelp={() => setShowForgotHelp(true)}
+              loading={loading}
+              username={username}
+              password={password}
+              captchaReady={captchaReady}
+              onLogin={() => void handleLogin()}
+              passwordlessLogin={passwordlessLogin}
+              passkeyAvailable={passkeyAvailable}
+              passkeyIpHost={passkeyIpHost}
+              conditionalOk={conditionalOk}
+              onPasskeyLogin={() => void handlePasskeyLogin()}
+              showCreateLocal={showCreateLocal}
+              localAccountExists={localAccountExists}
+              localLoading={localLoading}
+              onLocalAccount={() => void handleLocalAccount()}
+              providers={providers}
+              ssoLoadingKind={ssoLoadingKind}
+              onSso={(kind) => void onSso(kind)}
+            />
           </CardContent>
         </TrayCard>
       </Tray>
