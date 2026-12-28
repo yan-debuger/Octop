@@ -32,9 +32,8 @@ export function useLiveControlSetup(agentId: string | null, active: boolean) {
       setNeed(setupNeed(status, rows));
     } catch (err) {
       setError(err instanceof Error ? err.message : t("liveControl.loadError"));
-    } finally {
-      setLoading(false);
     }
+    setLoading(false);
   }, [agentId, t]);
 
   useEffect(() => {
@@ -58,7 +57,10 @@ export function useLiveControlSetup(agentId: string | null, active: boolean) {
       if (need === "runtime") {
         const result = await connectorsApi.installCli(COMPUTER_USE_KIND);
         if (!result.installed) {
-          setError(result.error || t("liveControl.setup.runtimeFailed"));
+          let message = t("liveControl.setup.runtimeFailed");
+          if (result.error) message = result.error;
+          setError(message);
+          setBusy(false);
           return;
         }
       } else if (need === "macPermissions") {
@@ -73,9 +75,8 @@ export function useLiveControlSetup(agentId: string | null, active: boolean) {
       await refresh();
     } catch (err) {
       setError(err instanceof Error ? err.message : t("liveControl.loadError"));
-    } finally {
-      setBusy(false);
     }
+    setBusy(false);
   }, [need, refresh, t]);
 
   const connectors = useMemo(() => turnConnectors(instances), [instances]);
