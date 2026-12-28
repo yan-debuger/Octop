@@ -1,78 +1,29 @@
-import {
-  useEffect,
-  useEffectEvent,
-  useMemo,
-  useRef,
-  useState,
-  type CSSProperties,
-  type KeyboardEvent,
-  type MouseEvent,
-  type PointerEvent,
-} from "react";
-import { Button, Tooltip, cn as cx } from "@octop/ui";
-import { Minus, Plus, RotateCcw, Scan } from "lucide-react";
+import { useMemo, type CSSProperties } from "react";
+import { cn as cx } from "@octop/ui";
 import { useTranslation } from "react-i18next";
-
 import type {
   KnowledgeGraphEdge,
   KnowledgeGraphNode,
 } from "@/api/modules/knowledgeBases";
 import { neighborIds, type LayoutPoint } from "./knowledgeGraphLayout";
+import { entityType, placeLabels, type LabelBox } from "./knowledgeGraphView";
 import {
-  centerOn,
-  entityType,
-  fitView,
-  IDENTITY_VIEW,
-  placeLabels,
-  type LabelBox,
-  zoomAt,
-  type GraphView,
-} from "./knowledgeGraphView";
-import { useAnimatedLayout, useAnimatedView } from "./useGraphMotion";
+  GRAPH_KEYFRAMES,
+  GraphCanvasToolbar,
+  GraphHoverCard,
+} from "./KnowledgeGraphOverlay";
+import {
+  BUTTON_ZOOM,
+  useKnowledgeGraphCanvasInteractions,
+  type GraphLocateRequest,
+} from "./useKnowledgeGraphCanvasInteractions";
 
-export const GRAPH_KEYFRAMES = `
-  @keyframes graphFadeIn { from { opacity: 0; } }
-  @keyframes graphPopIn { from { opacity: 0; transform: scale(0.6); } }
-  @keyframes graphCardIn { from { opacity: 0; margin-top: 4px; } }
-  @keyframes graphSlideIn { from { opacity: 0; transform: translateY(6px); } }
-  @keyframes graphHalo {
-    0% { opacity: 0.9; transform: scale(0.85); }
-    100% { opacity: 0; transform: scale(1.5); }
-  }
-  @keyframes graphFloat { 50% { transform: translateY(-4px); } }
-  @keyframes graphEdgeFlow {
-    to { stroke-dashoffset: calc(var(--graph-dash, 10px) * -1); }
-  }
-  @keyframes graphShimmer {
-    from { transform: translateX(-100%); }
-    to { transform: translateX(100%); }
-  }
-`;
+export { GRAPH_KEYFRAMES } from "./KnowledgeGraphOverlay";
+export type { GraphLocateRequest } from "./useKnowledgeGraphCanvasInteractions";
 
 const LABEL_CHARS = 18;
 const LABEL_SIZE = 12;
 const EDGE_LABEL_SIZE = 11;
-/** A press that moves less than this (screen px) is a click, not a drag. */
-const DRAG_SLOP = 4;
-const BUTTON_ZOOM = 1.4;
-const FOCUS_SCALE = 1.6;
-const PAN_STEP = 60;
-
-interface Gesture {
-  kind: "pan" | "node";
-  id: string | null;
-  startX: number;
-  startY: number;
-  lastX: number;
-  lastY: number;
-  moved: boolean;
-  pointerId: number;
-}
-
-export interface GraphLocateRequest {
-  id: string;
-  seq: number;
-}
 
 interface Props {
   nodes: KnowledgeGraphNode[];
@@ -112,29 +63,6 @@ export default function KnowledgeGraphCanvas({
   onSelect,
 }: Props) {
   const { t } = useTranslation();
-  const svgRef = useRef<SVGSVGElement>(null);
-  const { view, viewRef, setView, animateTo } = useAnimatedView();
-  const frame = useAnimatedLayout(
-    layout,
-    useMemo(() => ({ x: width / 2, y: height / 2 }), [width, height]),
-  );
-  const [dragged, setDragged] = useState<Map<string, LayoutPoint>>(new Map());
-  const [hoveredId, setHoveredId] = useState<string | null>(null);
-  const [grabbing, setGrabbing] = useState(false);
-  const gesture = useRef<Gesture | null>(null);
-  const suppressClick = useRef(false);
-
-  // A new node set means a new layout; hand-placed nodes no longer fit it.
-  useEffect(() => setDragged(new Map()), [layoutKey]);
-
-  const positions = useMemo(() => {
-    if (dragged.size === 0) return frame.positions;
-    const merged = new Map(frame.positions);
-    dragged.forEach((point, id) => {
-      if (merged.has(id)) merged.set(id, point);
-    });
-    return merged;
-  }, [frame.positions, dragged]);
 
   const visibleNodes = useMemo(
     () => nodes.filter((node) => !hiddenTypes.has(entityType(node.type))),
@@ -156,9 +84,37 @@ export default function KnowledgeGraphCanvas({
     [nodes],
   );
 
+  const {
+    svgRef,
+    view,
+    frame,
+    positions,
+    dragged,
+    hoveredId,
+    setHoveredId,
+    grabbing,
+    onPointerDown,
+    onPointerMove,
+    onPointerUp,
+    onClick,
+    onDoubleClick,
+    zoomBy,
+    fit,
+    resetLayout,
+    onKeyDown,
+  } = useKnowledgeGraphCanvasInteractions({
+    layout,
+    layoutKey,
+    width,
+    height,
+    visibleNodes,
+    hiddenTypes,
+    locate,
+    onSelect,
+  });
+
   const visible = (id: string | null) =>
     id !== null && visibleIds.has(id) && positions.has(id) ? id : null;
-  // A selected entity that the search or a legend filter hides must not dim what is shown.
   const focusId = visible(hoveredId) ?? visible(peekId) ?? visible(selectedId);
   const focusNeighbors = useMemo(
     () => (focusId ? neighborIds(focusId, visibleEdges) : new Set<string>()),
@@ -172,8 +128,6 @@ export default function KnowledgeGraphCanvas({
       ? `${node.name.slice(0, LABEL_CHARS - 1)}…`
       : node.name;
 
-  // Labels that fit without overlapping: the focused entity and its neighbours
-  // first, then by how often an entity is mentioned. Zooming in makes room.
   const labelled = useMemo(() => {
     const rank = (node: KnowledgeGraphNode) =>
       node.id === focusId || node.id === selectedId
@@ -202,8 +156,6 @@ export default function KnowledgeGraphCanvas({
       });
     const placed: LabelBox[] = [];
     const nodeLabels = placeLabels(candidates, LABEL_SIZE / view.scale, placed);
-    // Relation names of the focused entity go wherever node names and the
-    // focused nodes themselves left room.
     for (const node of visibleNodes) {
       const point = positions.get(node.id);
       if (!point || (node.id !== focusId && !focusNeighbors.has(node.id))) {
@@ -255,204 +207,6 @@ export default function KnowledgeGraphCanvas({
     selectedId,
     maxMentions,
   ]);
-
-  const locateNode = useEffectEvent((id: string) => {
-    const point = positions.get(id);
-    if (!point) return;
-    animateTo(
-      centerOn(
-        point,
-        Math.max(viewRef.current.scale, FOCUS_SCALE),
-        width,
-        height,
-      ),
-    );
-  });
-
-  useEffect(() => {
-    if (locate) locateNode(locate.id);
-  }, [locate]);
-
-  /** Client (screen) coordinates → canvas coordinates of the viewBox. */
-  const toCanvas = (clientX: number, clientY: number): LayoutPoint => {
-    const svg = svgRef.current;
-    const matrix = svg?.getScreenCTM?.();
-    if (svg && matrix && typeof DOMPoint === "function") {
-      const point = new DOMPoint(clientX, clientY).matrixTransform(
-        matrix.inverse(),
-      );
-      return { x: point.x, y: point.y };
-    }
-    const box = svg?.getBoundingClientRect();
-    if (!box || box.width === 0 || box.height === 0) {
-      return { x: width / 2, y: height / 2 };
-    }
-    return {
-      x: ((clientX - box.left) / box.width) * width,
-      y: ((clientY - box.top) / box.height) * height,
-    };
-  };
-  const mapClientToCanvas = useEffectEvent(toCanvas);
-
-  // React registers wheel listeners as passive, so the page would scroll along
-  // with the zoom; a native listener can keep the wheel to the canvas.
-  useEffect(() => {
-    const svg = svgRef.current;
-    if (!svg) return;
-    const onWheel = (event: globalThis.WheelEvent) => {
-      event.preventDefault();
-      // Trackpad pinches arrive as ctrl+wheel with small deltas; scale them up.
-      const speed = event.ctrlKey ? 0.01 : 0.0015;
-      const delta = event.deltaMode === 1 ? event.deltaY * 33 : event.deltaY;
-      const factor = Math.exp(-delta * speed);
-      const at = mapClientToCanvas(event.clientX, event.clientY);
-      setView((current) => zoomAt(current, factor, at));
-    };
-    svg.addEventListener("wheel", onWheel, { passive: false });
-    return () => svg.removeEventListener("wheel", onWheel);
-  }, [setView]);
-
-  const onPointerDown = (event: PointerEvent<SVGSVGElement>) => {
-    if (event.button !== 0) return;
-    const node = (event.target as Element).closest("[data-node-id]");
-    gesture.current = {
-      kind: node ? "node" : "pan",
-      id: node?.getAttribute("data-node-id") ?? null,
-      startX: event.clientX,
-      startY: event.clientY,
-      lastX: event.clientX,
-      lastY: event.clientY,
-      moved: false,
-      pointerId: event.pointerId,
-    };
-  };
-
-  const onPointerMove = (event: PointerEvent<SVGSVGElement>) => {
-    const current = gesture.current;
-    if (!current) return;
-    if (
-      !current.moved &&
-      Math.hypot(
-        event.clientX - current.startX,
-        event.clientY - current.startY,
-      ) < DRAG_SLOP
-    ) {
-      return;
-    }
-    if (!current.moved) {
-      current.moved = true;
-      setGrabbing(true);
-      // Capture only once it is a drag: a captured press reports its click on
-      // the canvas instead of the node that was pressed.
-      event.currentTarget.setPointerCapture?.(current.pointerId);
-    }
-    const from = toCanvas(current.lastX, current.lastY);
-    const to = toCanvas(event.clientX, event.clientY);
-    current.lastX = event.clientX;
-    current.lastY = event.clientY;
-    const moveX = to.x - from.x;
-    const moveY = to.y - from.y;
-    if (current.kind === "pan") {
-      setView((value) => ({
-        ...value,
-        x: value.x + moveX,
-        y: value.y + moveY,
-      }));
-      return;
-    }
-    const id = current.id;
-    const point = id ? positions.get(id) : undefined;
-    if (!id || !point) return;
-    const scale = viewRef.current.scale;
-    setDragged((value) =>
-      new Map(value).set(id, {
-        x: point.x + moveX / scale,
-        y: point.y + moveY / scale,
-      }),
-    );
-  };
-
-  const onPointerUp = () => {
-    const current = gesture.current;
-    gesture.current = null;
-    setGrabbing(false);
-    // The click that follows a drag must not select or clear anything.
-    suppressClick.current = Boolean(current?.moved);
-  };
-
-  const onClick = (event: MouseEvent<SVGSVGElement>) => {
-    if (suppressClick.current) {
-      suppressClick.current = false;
-      return;
-    }
-    const node = (event.target as Element).closest("[data-node-id]");
-    onSelect(node?.getAttribute("data-node-id") ?? null);
-  };
-
-  const onDoubleClick = (event: MouseEvent<SVGSVGElement>) => {
-    const node = (event.target as Element).closest("[data-node-id]");
-    const id = node?.getAttribute("data-node-id");
-    const point = id ? positions.get(id) : undefined;
-    if (point) {
-      animateTo(
-        centerOn(
-          point,
-          Math.max(viewRef.current.scale, FOCUS_SCALE),
-          width,
-          height,
-        ),
-      );
-      return;
-    }
-    animateTo(
-      zoomAt(
-        viewRef.current,
-        BUTTON_ZOOM,
-        toCanvas(event.clientX, event.clientY),
-      ),
-    );
-  };
-
-  const center = { x: width / 2, y: height / 2 };
-  const zoomBy = (factor: number) =>
-    animateTo(zoomAt(viewRef.current, factor, center));
-  const fit = () => {
-    const shown = visibleNodes
-      .map((node) => positions.get(node.id))
-      .filter((point): point is LayoutPoint => Boolean(point));
-    animateTo(
-      dragged.size === 0 && hiddenTypes.size === 0
-        ? IDENTITY_VIEW
-        : fitView(shown, width, height),
-    );
-  };
-  const resetLayout = () => {
-    setDragged(new Map());
-    animateTo(IDENTITY_VIEW);
-  };
-
-  const onKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
-    const pan = (x: number, y: number) =>
-      animateTo({
-        ...viewRef.current,
-        x: viewRef.current.x + x,
-        y: viewRef.current.y + y,
-      });
-    const actions: Record<string, () => void> = {
-      "+": () => zoomBy(BUTTON_ZOOM),
-      "=": () => zoomBy(BUTTON_ZOOM),
-      "-": () => zoomBy(1 / BUTTON_ZOOM),
-      "0": fit,
-      ArrowLeft: () => pan(PAN_STEP, 0),
-      ArrowRight: () => pan(-PAN_STEP, 0),
-      ArrowUp: () => pan(0, PAN_STEP),
-      ArrowDown: () => pan(0, -PAN_STEP),
-    };
-    const action = actions[event.key];
-    if (!action || event.metaKey || event.ctrlKey || event.altKey) return;
-    event.preventDefault();
-    action();
-  };
 
   const hovered = hoveredId
     ? visibleNodes.find((node) => node.id === hoveredId)
@@ -507,7 +261,6 @@ export default function KnowledgeGraphCanvas({
                 style={
                   {
                     opacity: arriving < 1 ? arriving : undefined,
-                    // One dash cycle, so the flow animation loops seamlessly at any zoom.
                     "--graph-dash": `${10 / view.scale}px`,
                   } as CSSProperties
                 }
@@ -600,7 +353,6 @@ export default function KnowledgeGraphCanvas({
               </g>
             );
           })}
-          {/* Drawn last so relation names stay readable over node labels. */}
           {focusId
             ? visibleEdges.map((edge) => {
                 const from = positions.get(edge.source);
@@ -624,7 +376,7 @@ export default function KnowledgeGraphCanvas({
         </g>
       </svg>
       {hovered && hoverPoint && !grabbing ? (
-        <HoverCard
+        <GraphHoverCard
           key={hovered.id}
           node={hovered}
           point={hoverPoint}
@@ -636,118 +388,15 @@ export default function KnowledgeGraphCanvas({
           typeLabel={typeLabel}
         />
       ) : null}
-      <div
-        className="absolute right-3 bottom-3 flex flex-col items-center gap-0.5 rounded-(--fn-radius-md) border border-(--fn-border-secondary) bg-(--fn-bg-primary) p-1 shadow-[0_2px_8px_rgba(0,0,0,0.06)]"
-        role="toolbar"
-        aria-label={label}
-      >
-        <Tooltip title={t("knowledgeBases.graphZoomIn")} placement="left">
-          <Button
-            type="text"
-            size="small"
-            icon={<Plus size={15} />}
-            aria-label={t("knowledgeBases.graphZoomIn")}
-            onClick={() => zoomBy(BUTTON_ZOOM)}
-          />
-        </Tooltip>
-        <Tooltip title={t("knowledgeBases.graphZoomOut")} placement="left">
-          <Button
-            type="text"
-            size="small"
-            icon={<Minus size={15} />}
-            aria-label={t("knowledgeBases.graphZoomOut")}
-            onClick={() => zoomBy(1 / BUTTON_ZOOM)}
-          />
-        </Tooltip>
-        <Tooltip title={t("knowledgeBases.graphFitView")} placement="left">
-          <Button
-            type="text"
-            size="small"
-            icon={<Scan size={15} />}
-            aria-label={t("knowledgeBases.graphFitView")}
-            onClick={fit}
-          />
-        </Tooltip>
-        {dragged.size > 0 ? (
-          <Tooltip
-            title={t("knowledgeBases.graphResetLayout")}
-            placement="left"
-          >
-            <Button
-              type="text"
-              size="small"
-              className="animate-[graphPopIn_0.2s_ease-out] motion-reduce:animate-none"
-              icon={<RotateCcw size={15} />}
-              aria-label={t("knowledgeBases.graphResetLayout")}
-              onClick={resetLayout}
-            />
-          </Tooltip>
-        ) : null}
-        <span
-          className="min-w-8.5 border-t border-(--fn-border-secondary) pt-0.5 text-center text-[11px] tabular-nums text-(--fn-text-tertiary)"
-          aria-live="polite"
-        >
-          {Math.round(view.scale * 100)}%
-        </span>
-      </div>
-    </div>
-  );
-}
-
-function HoverCard({
-  node,
-  point,
-  radius,
-  view,
-  width,
-  height,
-  typeClass,
-  typeLabel,
-}: {
-  node: KnowledgeGraphNode;
-  point: LayoutPoint;
-  radius: number;
-  view: GraphView;
-  width: number;
-  height: number;
-  typeClass: (type: string) => string;
-  typeLabel: (type: string) => string;
-}) {
-  const { t } = useTranslation();
-  // Percentages of the viewBox match the stage box, whatever its pixel size.
-  const x = point.x * view.scale + view.x;
-  const top = (point.y - radius) * view.scale + view.y;
-  const below = top < 72;
-  const y = below ? (point.y + radius) * view.scale + view.y : top;
-  return (
-    <div
-      className={cx(
-        "pointer-events-none absolute z-[2] max-w-[260px] -translate-x-1/2 -translate-y-[calc(100%+8px)] rounded-[var(--fn-radius-md)] border border-[var(--fn-border-secondary)] bg-[var(--fn-bg-primary)] px-2.5 py-1.5 shadow-[0_6px_20px_rgba(0,0,0,0.12)] animate-[graphCardIn_0.16s_ease-out] motion-reduce:animate-none",
-        below && "translate-y-2",
-      )}
-      style={{
-        left: `${Math.min(Math.max(x / width, 0.08), 0.92) * 100}%`,
-        top: `${(y / height) * 100}%`,
-      }}
-      role="tooltip"
-    >
-      <div className="text-[13px] leading-[1.4] font-semibold wrap-break-word text-(--fn-text-primary)">
-        {node.name}
-      </div>
-      <div className="mt-0.5 flex items-center gap-1 text-xs whitespace-nowrap text-(--fn-text-secondary)">
-        <span
-          className={cx(
-            "inline-block size-2 shrink-0 rounded-full",
-            typeClass(node.type),
-          )}
-        />
-        {typeLabel(node.type)}
-        <span className="text-(--fn-text-tertiary)">·</span>
-        {t("knowledgeBases.graphHoverStats", {
-          mentions: node.mentions,
-          degree: node.degree,
-        })}
-      </div>
+      <GraphCanvasToolbar
+        label={label}
+        scale={view.scale}
+        hasDragged={dragged.size > 0}
+        onZoomIn={() => zoomBy(BUTTON_ZOOM)}
+        onZoomOut={() => zoomBy(1 / BUTTON_ZOOM)}
+        onFit={fit}
+        onResetLayout={resetLayout}
+      />
     </div>
   );
 }
